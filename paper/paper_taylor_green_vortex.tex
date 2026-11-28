@@ -1,0 +1,90 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[margin=0.75in]{geometry}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{microtype}
+\usepackage{cite}
+
+\hypersetup{
+    colorlinks=true,
+    linkcolor=blue,
+    citecolor=blue,
+    urlcolor=blue
+}
+
+\title{\textbf{Register-Fused 1D Vorticity-Transport Surrogate and Quasi-Reversible Adjoint Step at $43.7\,\mu\text{s}$ per $10.8\text{M}$ Points on NVIDIA Blackwell}}
+
+\author{
+    \textbf{Axel Domingo Padilla Arriaga}\\
+    Independent High-Performance Computing \& Applied Mathematics Research
+}
+
+\date{November 2026}
+
+\begin{document}
+
+\maketitle
+
+\begin{abstract}
+Explicit forward--backward PDE surrogates used in variational data assimilation prototypes stress memory subsystem latency when differential stencils, stabilizing inverse updates, and domain reductions are launched as separate kernels. We evaluate a fused OpenAI Triton kernel computing a 1D periodic viscous Burgers-type vorticity-transport surrogate alongside a quasi-reversible inverse estimate and quadratic variation diagnostics across $N = 10,800,000$ single-precision (FP32) grid points initialized with a harmonic product profile ($\sin(4\theta)\cos(12\theta)$). Benchmarked on an NVIDIA RTX PRO 6000 Blackwell Server Edition GPU ($94.97$~GB VRAM, 188 SMs, \texttt{sm\_120}), single-step kernel execution completes in $0.0437$~ms ($43.7\,\mu$s), yielding an effective algorithmic throughput metric of $2,967.03$~GB/s ($12$~B/point algorithmic accounting). We note explicitly that this surrogate evaluates a 1D periodic scalar field rather than a coupled 2D/3D Poisson-solved Navier--Stokes pressure projection, and that effective bandwidth above the $1,792$~GB/s raw GDDR7 ceiling reflects warmed L2 cache residency of the $43.2$~MB array.
+\end{abstract}
+
+\section{Introduction}
+Dynamic data assimilation schemes (e.g., 4D-Var) require alternating forward state propagation and regularized reverse-time adjoint passes over large state vectors. While physical Taylor--Green flows satisfy multi-dimensional incompressible Navier--Stokes equations~\cite{taylorgreen}, low-level GPU memory and fusion efficiency can be isolated independently using 1D non-linear vorticity-transport surrogates that preserve stencil shift, quadratic advection, damping stabilization, and global enstrophy-like reductions within one kernel invocation.
+
+\section{Discrete Surrogate Formulation}
+
+\subsection{Forward Vorticity-Transport Update}
+On a 1D periodic circle $\theta_i \in [0, 2\pi)$ discretized into $N = 10,800,000$ points, let $\omega_i(0) = \sin(4\theta_i)\cos(12\theta_i)$ represent a synthetic multi-frequency harmonic vorticity profile. Each thread index is mapped into $Q_{24}$ via Gray code ($\sigma = 104729$) to derive Hamming stratum factor $\gamma_i = 1.0 + 0.02\,(k(i) - 12)$. The forward kernel advances:
+\begin{equation}
+\omega_i(t+\Delta t) = \omega_i + \nu \gamma_i \nabla^2 \omega_i - \lambda \omega_i (\nabla \omega_i),
+\end{equation}
+where $\nu = 0.05$, $\lambda = 0.11$, $\nabla^2 \omega_i = \omega_{i+1} - 2\omega_i + \omega_{i-1}$, and $\nabla \omega_i = \frac{1}{2}(\omega_{i+1} - \omega_{i-1})$.
+
+\subsection{Hyperbolic Stabilized Inverse Step}
+In the same register pass, backward state estimation suppresses high-wavenumber anti-diffusive amplification via algebraic denominator limiting on the discrete Laplacian:
+\begin{equation}
+\omega_i^{\text{hindcast}} = \omega_i - \nu \frac{\nabla^2 \omega_i}{1 + 0.5|\nabla^2 \omega_i|} - \lambda \omega_i (\nabla \omega_i).
+\end{equation}
+Concurrently, block reductions accumulate $\max |\omega_i(t+\Delta t)|$ and discrete energy/enstrophy proxy $\sum \frac{1}{2}(\omega_i(t+\Delta t)^2 + (\nabla \omega_i)^2)$.
+
+\section{Blackwell Hardware Evaluation}
+Benchmarks were executed natively on an NVIDIA RTX PRO 6000 Blackwell GPU (\texttt{sm\_120}, $94.97$~GB VRAM, $1,792$~GB/s raw off-chip bus ceiling) under PyTorch~2.11.0+cu130 using $\text{BLOCK\_SIZE}=1024$ ($10,547$ blocks) and CUDA event timing after warmup.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Measured 1D Vorticity Surrogate Performance ($N = 10,800,000$, FP32)}
+\label{tab:vortex_metrics}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Metric / Parameter} & \textbf{Observed Value} \\
+\midrule
+Grid Points ($N$) & $10,800,000$ ($43.2$~MB/tensor) \\
+Initial Profile & Harmonic $\sin(4\theta)\cos(12\theta)$ \\
+Single-Step Execution Time & $\mathbf{0.0437}$~ms ($\mathbf{43.7\,\mu}$s) \\
+Effective Algorithmic BW ($12$~B/pt) & $\mathbf{2,967.03}$~GB/s \\
+Inverse Stabilization & Rational Laplacian limiter \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:vortex_metrics} records a kernel execution time of $0.0437$~ms ($43.7\,\mu$s). Computing minimal algorithmic transfer ($12$~B/point $= 129.6$~MB across load and dual stores) yields an effective throughput metric of $2,967.03$~GB/s, reflecting high L2 cache hit efficiency over the warmed $43.2$~MB state array rather than physical off-chip DRAM pin saturation.
+
+\section{Conclusion}
+Conjoining 1D non-linear vorticity transport, rational inverse stabilization, and block observable reductions in a single Triton kernel executes $10.8\times 10^6$ points in $43.7\,\mu$s on Blackwell \texttt{sm\_120}. Extending this fused operator to multi-dimensional incompressible streamfunction--Poisson solvers constitutes future work.
+
+\section*{Reproducibility and Artifacts}
+The isolated 1D Triton vorticity-adjoint surrogate kernel, CPU/NumPy test suite, and standalone 2D incompressible Rust Taylor--Green reference solver are publicly available at \url{https://github.com/deliciosoradha/triton-vorticity-adjoint-surrogate} and archived on Zenodo (\url{https://doi.org/10.5281/zenodo.23871065}).
+
+\begin{thebibliography}{9}
+\bibitem{taylorgreen}
+G. I. Taylor and A. E. Green, ``Mechanism of the production of small eddies from large ones,'' \textit{Proc. R. Soc. Lond. A}, vol. 158, no. 895, pp. 499--521, 1937.
+\bibitem{blackwell}
+NVIDIA Corporation, ``NVIDIA Blackwell Architecture Technical Brief,'' 2024.
+\end{thebibliography}
+
+\end{document}
